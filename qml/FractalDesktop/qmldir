@@ -1,3 +1,5 @@
 module FractalDesktop
 Fractal 1.0 Fractal.qml
+Preview 1.0 Preview.qml
+singleton Kinds 1.0 Kinds.qml
 internal Shot Shot.qml

@@ -20,7 +20,10 @@ ShellRoot {
         JsonAdapter {
             id: config
             property list<string> colors: ["#0b0616", "#6a2bff", "#9d5cff", "#d936ff", "#ece8f4"]
+            property string kind: "mandelbrot"
             property real speed: 1
+            property bool drift: false
+            property real driftSpeed: 0.15
             property bool remember: true
         }
     }
@@ -41,8 +44,11 @@ ShellRoot {
                 id: fractal
                 anchors.fill: parent
                 colors: config.colors
+                kind: config.kind
                 speed: config.speed
-                stateFile: config.remember ? Quickshell.statePath(`${window.modelData.name}.json`) : ""
+                drift: config.drift
+                driftSpeed: config.driftSpeed
+                stateFile: config.remember ? Quickshell.statePath(`${window.modelData.name}-${config.kind}.json`) : ""
                 Connections {
                     target: root
                     function onHome() { fractal.home(); }

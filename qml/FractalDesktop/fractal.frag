@@ -1,5 +1,7 @@
 #version 440
-// One tile of the Mandelbrot set, at any depth.
+#extension GL_GOOGLE_include_directive : enable
+// One tile of the fractal, at any depth. Built once for each kind of formula:
+// POWER of z, and JULIA for a Julia set, see shaders.sh.
 //
 // Ordinary graphics numbers stop at about 2^20 of zoom. Here a pixel is only a
 // difference from a reference point whose orbit orbit.py worked out exactly
@@ -19,6 +21,7 @@ layout(std140, binding = 0) uniform buf {
     int slopeE;
     int skip;
     int size;          // points in the orbit
+    int total;         // and with the second one of a Julia set
     int limit;
     int samples;       // per pixel, squared
     vec4 c0;           // deep background
@@ -28,6 +31,10 @@ layout(std140, binding = 0) uniform buf {
     vec4 c4;           // highlights
 };
 layout(binding = 1) uniform sampler2D orbit;
+
+#ifndef POWER
+#define POWER 2
+#endif
 
 const int WIDTH = 1023; // of the orbit picture, as in orbit.py
 const float ESCAPE = 1.0e4;
@@ -49,15 +56,28 @@ void point(int n, out vec2 Z, out int e) {
     e = int(bytes(n * 3 + 2)) - 32768;
 }
 
-// Mostly dark, so that it stays a background
-vec3 gradient(float t) {
-    t = fract(t) * 6.0;
-    vec3 c = mix(c0.rgb, c1.rgb * 0.55, smoothstep(0.3, 1.8, t));
-    c = mix(c, c2.rgb * 0.8, smoothstep(1.6, 2.9, t));
-    c = mix(c, c3.rgb * 0.8, smoothstep(2.9, 3.7, t));
-    c = mix(c, c1.rgb * 0.4, smoothstep(3.7, 4.7, t));
-    return mix(c, c0.rgb, smoothstep(4.4, 5.7, t));
+// (Z + w)^POWER - Z^POWER = w * rest(Z, w)
+vec2 rest(vec2 Z, vec2 w) {
+#if POWER == 5
+    vec2 w2 = sqr(w);
+    return mul(Z, mul(Z, mul(Z, 5.0 * Z + 10.0 * w) + 10.0 * w2) + 5.0 * mul(w, w2)) + sqr(w2);
+#elif POWER == 3
+    return 3.0 * mul(Z, Z + w) + sqr(w);
+#else
+    return 2.0 * Z + w;
+#endif
 }
+// Slope of z^POWER
+vec2 steep(vec2 z) {
+#if POWER == 5
+    return 5.0 * sqr(sqr(z));
+#elif POWER == 3
+    return 3.0 * sqr(z);
+#else
+    return 2.0 * z;
+#endif
+}
+#include "colours.glsl"
 
 // Colour at a point, and how far the set is (2^far pixels)
 vec3 shade(vec2 at, out float far) {
@@ -69,7 +89,16 @@ vec3 shade(vec2 at, out float far) {
     vec2 D = slope * heightM;
     int De = e;
 
-    float S = pow2(e), dS = pow2(heightE - e), one = heightM * pow2(heightE - De);
+    float S = pow2(e);
+#ifdef JULIA // every pixel has the same constant
+    const float dS = 0.0, one = 0.0;
+    #define RESCALE S = pow2(e)
+    #define RESLOPE
+#else
+    float dS = pow2(heightE - e), one = heightM * pow2(heightE - De);
+    #define RESCALE S = pow2(e); dS = pow2(heightE - e)
+    #define RESLOPE one = heightM * pow2(heightE - De)
+#endif
     int m = skip;
     vec2 Z;
     int Ze;
@@ -85,27 +114,34 @@ vec3 shade(vec2 at, out float far) {
     int next = skip + 8;
 
     for (int i = skip; i < limit; i++) {
-        D = 2.0 * mul(z, D);
+        D = mul(steep(z), D);
         if (ze != 0) {
-            De += ze;
-            one = heightM * pow2(heightE - De);
+            De += (POWER - 1) * ze;
+            RESLOPE;
         }
         D.x += one;
 
         if (Ze > -60) {
-            w = 2.0 * mul(Z * pow2(Ze), w) + S * sqr(w) + dS * d;
+            Z *= pow2(Ze);
+            w = mul(w, rest(Z, S * w)) + dS * d;
         } else { // passing very close to 0: too small for plain numbers
-            int k = max(max(Ze + 1, e), heightE - e);
-            w = mul(Z, w) * pow2(Ze + 1 - k) + sqr(w) * pow2(e - k) + d * pow2(heightE - e - k);
-            e += k;
-            S = pow2(e);
-            dS = pow2(heightE - e);
+            int k = max(Ze, e);
+            Z *= pow2(Ze - k);
+            w *= pow2(e - k);
+            w = mul(w, rest(Z, w));
+            e = k * POWER;
+#ifndef JULIA
+            k = max(e, heightE);
+            w = w * pow2(e - k) + d * pow2(heightE - k);
+            e = k;
+#endif
+            RESCALE;
         }
         m++;
         point(m, Z, Ze);
 
         ze = 0;
-        bool restart = m >= size - 1;
+        bool restart = m == size - 1 || m == total - 1;
         if (Ze > -60) {
             z = Z * pow2(Ze) + S * w;
             restart = restart || big(z) < S * big(w);
@@ -113,24 +149,25 @@ vec3 shade(vec2 at, out float far) {
             ze = max(Ze, e);
             z = Z * pow2(Ze - ze) + w * pow2(e - ze);
             restart = restart || big(z) < big(w) * pow2(e - ze);
+            if (ze > -60) { // the reference is at 0, the pixel is not
+                z *= pow2(ze);
+                ze = 0;
+            }
         }
         if (ze == 0 && dot(z, z) > ESCAPE) {
             float r = length(z);
-            float n = float(i) + 2.0 - log2(log(r) / log(100.0) * 2.0);
+            float n = float(i) + 2.0 - log(log(r) / log(100.0) * 2.0) / log(float(POWER));
+            // which way it gets closer to the set, and how fast (the square of
+            // its length has to fit in a plain number too)
+            float s = max(big(D), 1e-30);
+            vec2 rise = mul(z / r, vec2(D.x, -D.y) / s);
             // distance to the set, in pixels (as a power of two)
-            far = log2(2.0 * r * log(r) / max(length(D), 1e-30) / pixel) - float(De);
-            vec3 c = gradient(max(0.24 * log2(max(n, 1.0)) - 0.42, 0.0) + n * 0.004);
-            // light from the top left
-            vec2 u = normalize(mul(z, vec2(D.x, -D.y)));
-            float light = 0.78 + 0.34 * dot(u, vec2(-0.6, -0.8));
-            c *= light;
-            // threads thinner than a pixel melt into a mist, their edge glows
-            c = mix(c, mix(c1.rgb, c2.rgb, 0.35) * 0.62 * light, 0.8 * smoothstep(1.0, -3.0, far));
-            float edge = far - 1.0;
-            return mix(c, mix(c2.rgb, c4.rgb, 0.5), 0.6 * exp(-edge * edge * 0.4));
+            far = log2(2.0 * r * log(r) / max(length(rise), 1e-30) / pixel) - log2(s) - float(De);
+            return paint(n, rise, far);
         }
         if (ze == 0) {
-            pull *= 4.0 * dot(z, z);
+            vec2 g = steep(z);
+            pull *= dot(g, g);
             bool back = pull < 0.1 && big(z - mark) < 1.0e-5 * big(mark);
             if (back && ++rounds == 3)
                 break;
@@ -149,27 +186,29 @@ vec3 shade(vec2 at, out float far) {
         if (restart) { // closer to the start of the orbit than to this point
             w = z;
             e = ze;
+#ifdef JULIA
+            m = size;
+#else
             m = 0;
+#endif
             Z = vec2(0.0);
             Ze = -9000;
-            S = pow2(e);
-            dS = pow2(heightE - e);
+            RESCALE;
         }
 
         float a = big(w);
-        if (a > 1.0e9 || (a < 1.0e-9 && a > 0.0)) {
+        if (a > 1.0e6 || (a < 1.0e-6 && a > 0.0)) {
             int s = int(floor(log2(a)));
             w *= pow2(-s);
             e += s;
-            S = pow2(e);
-            dS = pow2(heightE - e);
+            RESCALE;
         }
         a = big(D);
-        if (a > 1.0e15 || (a < 1.0e-9 && a > 0.0)) {
+        if (a > 1.0e6 || (a < 1.0e-9 && a > 0.0)) {
             int s = int(floor(log2(a)));
             D *= pow2(-s);
             De += s;
-            one = heightM * pow2(heightE - De);
+            RESLOPE;
         }
     }
     far = 100.0;

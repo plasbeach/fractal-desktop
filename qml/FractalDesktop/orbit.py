@@ -6,11 +6,13 @@ and the shader works out every pixel as a tiny difference from it.
 
 Reads one JSON request per line, answers with one JSON line:
 
-  in   re, im, bits   reference point: integers, divided by 2^bits
+  in   kind, height   which fractal (see KINDS), height of its view at depth 0
+       re, im, bits   reference point: integers, divided by 2^bits
        dx, dy, z      move it by (dx, dy) view heights at depth z first
        find           also look for the most detailed spot close to it
   out  re, im, bits   the new reference, x, y the same as ordinary numbers
-       file, size     its orbit as a picture (see pack), and how many points
+       file           its orbit as a picture (see pack)
+       size, total    points in the orbit, and with the second one of a Julia set
        limit          iterations worth doing at this depth
        skip           iterations every pixel can skip, for each depth from `from`
        target         the spot, in view heights from the reference
@@ -24,47 +26,94 @@ import struct
 import sys
 import tempfile
 
-HEIGHT = 2.7  # of the view at depth 0; each depth is twice as small. As in Fractal.qml
 MAX_LIMIT = 100000
 WIDTH = 1023  # of the orbit picture. As in fractal.frag
 
+# Repeating z^power + constant. The constant is the point itself, except in a
+# Julia set: there it is fixed, and the point is where z starts.
+# The shaders are built with the same powers, see shaders.sh. Shapes that stretch
+# (burning ship, tricorn) are left out: deep down they are mostly noise.
+KINDS = {
+    "mandelbrot": (2, None),
+    "cubic": (3, None),
+    "star": (5, None),
+    "spirals": (2, (-0.7269, 0.1889)),
+    "dragon": (2, (-0.8, 0.156)),
+    "snowflake": (2, (-0.1011, 0.9563)),
+    "rabbit": (2, (-0.123, 0.745)),
+    "galaxy": (2, (0.285, 0.01)),
+}
 
-def move(re, im, bits, dx, dy, z):
+
+class Kind:
+    def __init__(self, name):
+        self.power, self.julia = KINDS.get(name, KINDS["mandelbrot"])
+
+    def exact(self, x, y, bits):
+        a, b = (x * x - y * y) >> bits, (x * y) >> (bits - 1)
+        if self.power == 5:
+            a, b = (a * a - b * b) >> bits, (a * b) >> (bits - 1)
+        if self.power != 2:
+            a, b = (a * x - b * y) >> bits, (a * y + b * x) >> bits
+        return a, b
+
+    def slope(self, z):
+        return self.power * z ** (self.power - 1)
+
+    def differ(self, z, d):
+        """(z + d)^power - z^power, without losing a small d."""
+        if self.power == 2:
+            return d * (2 * z + d)
+        if self.power == 3:
+            return d * (3 * z * (z + d) + d * d)
+        return d * (z * (z * (z * (5 * z + 10 * d) + 10 * d * d) + 5 * d * d * d) + d**4)
+
+
+def move(re, im, bits, dx, dy, z, height):
     whole = math.floor(z)
-    height = HEIGHT * 2.0 ** (whole - z)
+    height *= 2.0 ** (whole - z)
     new = max(whole, 0) + 96
     shift = lambda v: v << (new - bits) if new >= bits else v >> (bits - new)
     delta = lambda d: int(math.ldexp(d * height, 80)) << (new - whole) >> 80
     return shift(re) + delta(dx), shift(im) + delta(dy), new
 
 
-def follow(re, im, bits, depth):
+def follow(kind, re, im, bits, depth):
     """Orbit of the reference, and how far each step may be taken in one jump."""
     one = 1 << bits
     escaped = 1 << (bits + 14)
+    step, grow = kind.exact, kind.slope
+    if kind.julia:
+        cx, cy = (int(v * (1 << 60)) << (bits - 60) for v in kind.julia)
+        constant = 0
+    else:
+        cx, cy = re, im
+        constant = 1
     orbit = [0j, complex(re / one, im / one)]
-    slopes = [0j, 1 + 0j]  # d(orbit) / d(reference)
+    slopes = [0j, 1 + 0j]  # what a difference of 1 has become
     reach = [math.inf, math.inf]  # differences up to here only get multiplied by the slope
     # by then neighbouring pixels have gone their own way
     resolved = 2.0**depth
     limit = 0
     cap = int(min(600 + 50 * depth, MAX_LIMIT))
     x, y = re, im
-    slope = 1 + 0j
+    going = True
     while len(orbit) <= (limit or cap):
-        z = orbit[-1]
-        if slope is not None:
-            size = abs(slope)
+        if going:
+            z, s = orbit[-1], slopes[-1]
+            size = abs(s)
             reach[-1] = min(reach[-2], abs(z) * 2.0**-21 / size if size else math.inf)
-            slope = 2 * z * slope + 1
-        x, y = ((x * x - y * y) >> bits) + re, ((x * y) >> (bits - 1)) + im
+            s = grow(z) * s + constant
+        x, y = step(x, y, bits)
+        x += cx
+        y += cy
         orbit.append(complex(x / one, y / one))
-        if slope is not None:
-            slopes.append(slope)
+        if going:
+            slopes.append(s)
             reach.append(0)
-            if abs(slope) > resolved * 4096:
-                slope = None
-            if not limit and abs(slopes[-1]) > resolved:
+            size = abs(s)
+            going = size < resolved * 4096
+            if not limit and size > resolved:
                 limit = int(min(len(orbit) * 2.5 + 400, MAX_LIMIT))
         if x * x + y * y > escaped << bits:
             limit = limit or int(min(len(orbit) * 2.5 + 400, MAX_LIMIT))
@@ -72,8 +121,20 @@ def follow(re, im, bits, depth):
     return orbit, slopes, reach, limit or cap
 
 
+def second(kind, limit):
+    """Orbit of 0 in a Julia set. Pixels that come close to 0 go on from there,
+    like they go back to the start of the orbit in the other fractals."""
+    if not kind.julia:
+        return []
+    c = complex(*kind.julia)
+    orbit = [0j]
+    while len(orbit) < limit and abs(orbit[-1]) < 128:
+        orbit.append(kind.differ(0j, orbit[-1]) + c)
+    return orbit
+
+
 def skips(slopes, reach, first, last):
-    """[iterations, slope as re * 2^e, im * 2^e] for differences up to 2^-depth."""
+    """[iterations, slope as re * 2^e, im * 2^e, e] for differences up to 2^-depth."""
     out = []
     n = 1
     for depth in range(first, last):
@@ -86,29 +147,35 @@ def skips(slopes, reach, first, last):
     return out
 
 
-def escape(orbit, d, n, slope, limit):
+def escape(kind, orbit, again, d, n, slope, limit):
     """Iterations of the pixel at a difference of d, or None if it never leaves."""
     dz = slope * d
     m = n
     last = len(orbit) - 1
+    add = 0 if kind.julia else d
+    plain = kind.power == 2
+    base = math.log(64) / 2
     while n < limit:
-        dz = (2 * orbit[m] + dz) * dz + d
+        z = orbit[m]
+        dz = ((2 * z + dz) * dz if plain else kind.differ(z, dz)) + add
         m += 1
         n += 1
         z = orbit[m] + dz
         size = z.real * z.real + z.imag * z.imag
         if size > 64:
-            return n + 1 - math.log2(math.log(size) / math.log(64))
+            return n + 1 - math.log(math.log(size) / 2 / base, kind.power)
         if m == last or size < dz.real * dz.real + dz.imag * dz.imag:
             dz = z
             m = 0
+            if again:
+                orbit = again
+                last = len(orbit) - 1
     return None
 
 
-def find(orbit, slopes, reach, limit, z):
-    """Most detailed spot near the reference: zooming anywhere else would soon
-    end in a single flat colour."""
-    height = HEIGHT * 2.0**-z
+def find(kind, orbit, again, slopes, reach, limit, height):
+    """A detailed spot near the reference: zooming anywhere else would soon end
+    in a single flat colour. Not the most detailed one, which is slow to draw."""
     n = 1
     while n + 1 < len(slopes) - 1 and reach[n + 1] >= height:
         n += 1
@@ -120,16 +187,17 @@ def find(orbit, slopes, reach, limit, z):
             for i in range(count):
                 a = 2 * math.pi * (i + ring) / count
                 d = complex(math.cos(a), math.sin(a)) * ring * radius
-                its = escape(orbit, d * height, n, slopes[n], limit)
-                if its is not None:
-                    seen.append((its, d))
-        if seen:
-            top = max(seen, key=lambda s: s[0])
-            if top[0] > min(seen, key=lambda s: s[0])[0] * 1.03 + 8:
-                break
+                left = escape(kind, orbit, again, d * height, n, slopes[n], limit)
+                if left is not None:
+                    seen.append((left, abs(d), d))
+        counts = sorted(s[0] for s in seen)
+        if counts and counts[-1] > counts[0] * 1.03 + 8:
+            break
     if not seen:
         return [0, 0]
-    return [top[1].real, top[1].imag]
+    enough = counts[0] + (counts[-1] - counts[0]) * 0.35
+    spot = min((s for s in seen if s[0] >= enough), key=lambda s: s[1])[2]
+    return [spot.real, spot.imag]
 
 
 def pack(orbit):
@@ -154,13 +222,14 @@ def main():
         files = []
         for line in sys.stdin:
             q = json.loads(line)
-            z = q["z"]
-            re, im, bits = move(int(q["re"]), int(q["im"]), q["bits"], q["dx"], q["dy"], z)
+            kind, z, height = Kind(q["kind"]), q["z"], q["height"]
+            re, im, bits = move(int(q["re"]), int(q["im"]), q["bits"], q["dx"], q["dy"], z, height)
             # good for a few more doublings than asked, the view keeps moving
-            orbit, slopes, reach, limit = follow(re, im, bits, z + 3)
+            orbit, slopes, reach, limit = follow(kind, re, im, bits, z + 4)
+            again = second(kind, limit)
             files.append(os.path.join(folder, f"{os.getpid()}-{len(files)}.ppm"))
             with open(files[-1], "wb") as f:
-                f.write(pack(orbit))
+                f.write(pack(orbit + again))
             if len(files) > 6 and os.path.exists(files[-7]):
                 os.unlink(files[-7])
             first = math.floor(z) - 40
@@ -173,10 +242,13 @@ def main():
                 "y": im / (1 << bits),
                 "file": files[-1],
                 "size": len(orbit),
+                "total": len(orbit) + len(again),
                 "limit": limit,
                 "from": first,
                 "skip": skips(slopes, reach, first, first + 60),
-                "target": find(orbit, slopes, reach, limit, z) if q.get("find") else None,
+                "target": find(kind, orbit, again, slopes, reach, limit, height * 2.0**-z)
+                if q.get("find")
+                else None,
             }
             print(json.dumps(answer), flush=True)
 

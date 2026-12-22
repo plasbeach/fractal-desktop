@@ -10,15 +10,17 @@ Item {
     property real cy: 0
     property real depth: 0
     property int quality: -1 // -1: nothing in it, 0: while moving, 1: sharp, 2: smoothed
+    // left where it was on screen when the view went elsewhere
+    property bool parked: false
 
-    property url shader
+    required property url shader // until the first picture
     property bool busy: false
     readonly property int count: tiles.count
     property real shown: 0 // tiles drawn so far
     property var u: ({}) // what the shader gets, only changed by draw()
 
-    readonly property int columns: 12
-    readonly property int rows: 8
+    readonly property int columns: 16
+    readonly property int rows: 10
 
     function draw(uniforms, x, y, z, level) {
         shown = 0;
@@ -27,6 +29,7 @@ Item {
         cy = y;
         depth = z;
         quality = level;
+        parked = false;
         picture.source = "file://" + uniforms.file;
         u = uniforms;
     }
@@ -46,16 +49,9 @@ Item {
             required property int index
             readonly property int column: index % root.columns
             readonly property int row: Math.floor(index / root.columns)
-            // from the middle outwards
-            readonly property int rank: {
-                const far = i => Math.hypot((i % root.columns + 0.5) / root.columns - 0.5, (Math.floor(i / root.columns) + 0.5) / root.rows - 0.5) * 1000 + i / 1000;
-                const mine = far(index);
-                let n = 0;
-                for (let i = 0; i < root.columns * root.rows; i++)
-                    if (far(i) < mine)
-                        n++;
-                return n;
-            }
+            // all over the place, so that the slow tiles don't come one after another
+            readonly property int rank: index * 61 % count
+            readonly property int count: root.columns * root.rows
             readonly property real density: root.u.density ?? 1
             // whole pixels, so that the picture is shown exactly as drawn
             readonly property int across: Math.ceil((root.u.width ?? 1) * density / root.columns)
@@ -72,18 +68,19 @@ Item {
             layer.smooth: true
             layer.textureSize: Qt.size(across + 1, down + 1)
 
-            fragmentShader: root.shader
+            fragmentShader: root.u.shader ?? root.shader
             property var orbit: picture
             readonly property real unit: 1 / (root.u.viewHeight ?? 1)
             property real pixel: unit / density
             property point origin: Qt.point((root.u.x ?? 0) + (x - (root.u.width ?? 0) / 2) * unit, (root.u.y ?? 0) + (y - (root.u.height ?? 0) / 2) * unit)
             property size span: Qt.size(width * unit, height * unit)
-            property point slope: Qt.point(root.u.slopeX ?? 0, root.u.slopeY ?? 0)
+            property point slope: root.u.slope ?? Qt.point(0, 0)
             property real heightM: root.u.heightM ?? 1
             property int heightE: root.u.heightE ?? 0
             property int slopeE: root.u.slopeE ?? 0
             property int skip: root.u.skip ?? 1
             property int size: root.u.size ?? 2
+            property int total: root.u.total ?? 2
             property int limit: root.u.limit ?? 0
             property int samples: root.u.samples ?? 1
             property color c0: root.u.colors?.[0] ?? "black"
