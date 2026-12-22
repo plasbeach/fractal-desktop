@@ -117,5 +117,7 @@ are skipped.
 
 While you zoom, the last picture is stretched on every frame. The next one is drawn
 out of sight, a few small tiles per frame, for the place where you will be by then,
-and fades in ([Shot.qml](qml/FractalDesktop/Shot.qml)). So the motion stays smooth
+and fades in ([Shot.qml](qml/FractalDesktop/Shot.qml)). It has more pixels than the
+screen, so that it stays sharp when stretched, and the final picture is ready by the
+time you stop. So the motion stays smooth
 and the desktop never waits for a slow picture.

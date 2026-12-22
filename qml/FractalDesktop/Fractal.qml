@@ -4,8 +4,9 @@
 // orbit.py does the exact numbers, fractal.frag the drawing, Shot.qml holds one
 // drawn picture. While you move, the last picture is stretched every frame. The
 // next one is drawn out of sight a few tiles per frame, for the place where the
-// view will be by then, and fades in. Nothing at all runs once the last one is
-// finished.
+// view will be by then, and fades in. It has more pixels than the screen, so that
+// stretching it doesn't show, and the one for where you stop is the final one.
+// Nothing at all runs once that is finished.
 import QtQuick
 import Quickshell.Io
 
@@ -26,7 +27,8 @@ Item {
     readonly property var fractal: kinds[kind] ?? kinds.mandelbrot
 
     readonly property bool drifting: drift && !paused
-    readonly property bool moving: held !== 0 || drifting || Math.abs(velocity) > 0.004 || Math.hypot(ux, uy) > 0.002 || lost
+    readonly property bool moving: held !== 0 || drifting || !still(root)
+    readonly property bool coasting: moving && held === 0 && !drifting
     readonly property bool idle: !moving && !working
 
     // Back to the whole thing
@@ -50,6 +52,9 @@ Item {
     property real uy: 0
     property real px: 0 // pointer, from the centre of the view
     property real py: 0
+    function still(m) {
+        return Math.abs(m.velocity) < 0.004 && Math.hypot(m.ux, m.uy) < 0.002 && !m.lost;
+    }
     property bool lost: false // all the way up, but not back in the middle yet
 
     property bool stale: false // colours or size changed
@@ -110,7 +115,7 @@ Item {
             running: false
             from: 0
             to: 1
-            duration: 220
+            duration: quality > 0 ? 450 : 200
         }
         function appear() { fade.restart(); }
         function solid() { fade.stop(); opacity = 1; }
@@ -220,24 +225,39 @@ Item {
 
     // ── Every frame while something happens ─────────────────────────────
     property real tick: 1 / 60 // time between two frames when all goes well
-    property real power: 1.2 // sharp pictures this computer can draw per second
-    // Never zoom so fast that the next picture comes when this one is a blur
-    readonly property real fastest: Math.max(0.3, Math.min(1.5, power * 1.2))
-    property bool late: false // a frame was missed during this picture
+    property real power: 2.5 // sharp pictures this computer can draw per second
+    property bool tried: false // more than it can, once: go up carefully now
+    // A picture drawn 1.3 times as dense as the screen can be stretched 2^0.53
+    // times before it looks soft. Never zoom faster than the next one comes.
+    readonly property real dense: 1.3
+    readonly property real stretch: 0.53
+    readonly property real fastest: Math.max(0.2, Math.min(1.5, power * stretch / (dense * dense)))
+    property int late: 0 // frames missed during this picture
+    property real time: 1 // that this picture takes
 
     FrameAnimation {
         running: root.moving || root.working
         onRunningChanged: warmup = 4
         property int warmup: 4
+        property var recent: []
         onTriggered: {
             // the first frames after a rest say nothing about the speed
             if (warmup > 0) {
                 warmup--;
             } else {
-                root.tick = Math.max(0.004, Math.min(root.tick * 1.002, frameTime));
-                if (frameTime > root.tick * 1.7 + 0.002 && !root.late) {
-                    root.late = true;
-                    root.power = Math.max(0.05, root.power * 0.75);
+                // a single short frame says nothing: compare with the shorter ones
+                // of the last half second
+                recent.push(frameTime);
+                if (recent.length > 30)
+                    recent.shift();
+                const short = [...recent].sort((a, b) => a - b)[Math.floor(recent.length / 4)];
+                root.tick = Math.max(0.004, Math.min(root.tick * 1.002, recent.length < 12 ? 1 : short));
+                // one now and then is something else on this computer
+                if (frameTime > root.tick * 1.7 + 0.002 && root.back.busy && ++root.late === 3) {
+                    root.late = 0;
+                    root.tried = true;
+                    root.power = Math.max(0.05, root.power * 0.7);
+                    root.time = Math.min(30, root.time / 0.7);
                 }
             }
             if (root.orbit)
@@ -255,8 +275,9 @@ Item {
     function advance(m, dt) {
         const soft = rate => 1 - Math.exp(-dt * rate);
         const wanted = pace(m);
+        // exact, so that it stops at the same place whatever the frame rate
+        const step = wanted * dt + (m.velocity - wanted) * soft(5) / 5;
         m.velocity += (wanted - m.velocity) * soft(5);
-        const step = m.velocity * dt;
         const next = Math.max(0, Math.min(deepest, m.depth + step));
         const k = Math.pow(2, next - m.depth);
         m.depth = next;
@@ -272,12 +293,14 @@ Item {
             const w = m.held !== 0 ? 1.8 : 0.5;
             m.ux += ((m.px - at.x) * w * w - 2 * w * m.ux) * dt;
             m.uy += ((m.py - at.y) * w * w - 2 * w * m.uy) * dt;
+            m.cx -= m.ux * dt;
+            m.cy -= m.uy * dt;
         } else {
+            m.cx -= m.ux * soft(5) / 5;
+            m.cy -= m.uy * soft(5) / 5;
             m.ux -= m.ux * soft(5);
             m.uy -= m.uy * soft(5);
         }
-        m.cx -= m.ux * dt;
-        m.cy -= m.uy * dt;
 
         // coming up, end with the whole thing in the middle
         if ((k < 1 || m.lost) && m.depth < 3) {
@@ -285,7 +308,7 @@ Item {
             const hx = (fractal.view[0] - orbit.x) / h, hy = (fractal.view[1] - orbit.y) / h;
             m.cx += (hx - m.cx) * soft(2);
             m.cy += (hy - m.cy) * soft(2);
-            m.lost = m.depth === 0 && Math.hypot(hx - m.cx, hy - m.cy) > 0.002;
+            m.lost = m.depth === 0 && Math.hypot(hx - m.cx, hy - m.cy) > 0.0005;
         } else {
             m.lost = false;
         }
@@ -298,6 +321,13 @@ Item {
     function travel(dt) {
         if (!moving) {
             velocity = ux = uy = 0;
+            // the last bit, less than a pixel, to where the picture was drawn for
+            const shot = back.busy ? back : front;
+            if (shot.quality > 0 && !shot.parked && Math.abs(shot.depth - depth) < 0.003 && Math.hypot(shot.cx - cx, shot.cy - cy) < 0.003) {
+                depth = shot.depth;
+                cx = shot.cx;
+                cy = shot.cy;
+            }
             return;
         }
         if (drifting && held === 0)
@@ -328,17 +358,19 @@ Item {
     function draw() {
         const shot = back;
         if (shot.busy) {
-            if (shot.shown < shot.count) {
-                if (shot.quality === 0 || !moving) {
-                    shot.shown = Math.min(shot.count, shot.shown + shot.count * tick / shot.u.time);
-                    return;
-                }
-                // you started to move: this one is no use any more
+            // you started to move or let go: this one is for the wrong place
+            const useful = shot.quality === 0 ? !coasting : !moving || coasting;
+            if (!useful) {
+                shot.busy = false;
+            } else if (shot.shown < shot.count) {
+                shot.shown = Math.min(shot.count, shot.shown + shot.count * tick / time);
+                return;
+            } else if (coasting && shot.depth > depth + 0.02) {
+                return; // doesn't fill the screen yet
             } else { // the last tiles are on screen
                 shot.busy = false;
-                if (!late)
-                    power = Math.min(2.5, power * 1.08);
-                late = false;
+                if (late < 2)
+                    power = Math.min(20, power * (tried ? 1.08 : 1.3));
                 back = last;
                 last = front;
                 front = shot;
@@ -349,36 +381,49 @@ Item {
         if (!orbit || asked?.jump)
             return;
 
-        const same = front.quality >= 0 && !front.parked && !stale && front.depth === depth && Math.abs(front.cx - cx) < 1e-9 && Math.abs(front.cy - cy) < 1e-9;
-        // on a slow computer, a new place or new colours first show a rough picture
-        const rough = power < 2 && (front.parked || front.quality < 0 || stale);
-        if (moving || rough) {
+        // Straight to the final picture if that is a matter of a second. On a slow
+        // computer a sharp one goes first, and before it a rough one of a new place
+        const quick = 3 / power < 1.2;
+        const fresh = front.quality < 0 || front.parked || stale;
+        const m = moving ? landing() : here();
+        const same = !fresh && Math.abs(front.depth - m.depth) < 0.003 && Math.hypot(front.cx - m.cx, front.cy - m.cy) < 0.003;
+        // The first use of each Shot takes a moment: get that over with at the start
+        const unused = [a, b, c].filter(shot => !shot.u.file).length;
+        if ((moving && !coasting) || (fresh && power < 0.6) || unused > 1) {
             start(0);
         } else if (!same || front.quality < 1) {
-            save();
-            start(1);
+            start(quick ? 2 : 1);
         } else if (front.quality < 2) {
             start(2);
-        } else {
+        } else if (!moving) {
+            save();
             working = false;
         }
+    }
+    // Where the view comes to a stop after letting go
+    function landing() {
+        const m = here();
+        for (let t = 0; t < 5 && !still(m); t += 1 / 60)
+            advance(m, 1 / 60);
+        return m;
     }
 
     function start(quality) {
         let m = here();
-        let density = 1, time = 0.5;
+        let density = 1, time = (quality === 2 ? 3 : 1) / power, samples = quality === 2 ? 2 : 1;
         if (quality === 0) {
-            // as sharp as fits in the time it takes to zoom a little further
-            const fast = moving ? Math.max(Math.abs(velocity), Math.abs(pace(m)), 0.05) : 1;
-            time = Math.max(0.4, Math.min(3, 0.3 / fast));
-            density = Math.max(0.5, Math.min(1, Math.sqrt(power * time)));
+            const fast = moving ? Math.max(Math.abs(velocity), Math.abs(pace(m))) : 2;
+            time = Math.max(0.35, Math.min(1.2, stretch / Math.max(fast, 0.01)));
+            density = Math.max(0.5, Math.min(dense, Math.sqrt(power * time)));
             time = Math.max(time, density * density / power);
+            if (power * time > 3.5 * density * density) // power to spare
+                samples = 2;
             // going up, it has to cover the view until the next one is there
             const ahead = Math.min(3, pace(m) < 0 ? time * 2 : time);
             for (let t = 0; t < ahead; t += 1 / 30)
                 advance(m, 1 / 30);
         } else {
-            time = (quality === 2 ? 3 : 1) / power;
+            m = landing();
         }
         const whole = Math.floor(m.depth);
         // furthest pixel from the reference point
@@ -387,11 +432,12 @@ Item {
         const jump = orbit.skip[Math.max(0, Math.min(orbit.skip.length - 1, row))];
         stale = false;
         working = true;
+        root.time = time;
+        late = 0;
         back.solid();
         back.follow();
         back.draw({
             shader: Qt.resolvedUrl(fractal.shader + ".qsb"),
-            time: time,
             file: orbit.file,
             size: orbit.size,
             total: orbit.total,
@@ -407,7 +453,7 @@ Item {
             heightM: viewHeight * Math.pow(2, whole - m.depth),
             heightE: -whole,
             density: Screen.devicePixelRatio * density,
-            samples: quality === 2 ? 2 : 1,
+            samples: samples,
             colors: Array.from(colors)
         }, m.cx, m.cy, m.depth, quality);
     }
