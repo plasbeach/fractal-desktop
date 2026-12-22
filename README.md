@@ -12,7 +12,6 @@ atom compared with the universe.
 
 - **Hold left click**: zoom in, follows the pointer
 - **Hold right click**: zoom back out
-- **Wheel**: a bit in or out
 - **Middle click**: back to the start
 
 It heads for the detailed spots near your pointer, so you never end up in a single

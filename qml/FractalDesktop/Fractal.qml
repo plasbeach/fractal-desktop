@@ -1,6 +1,5 @@
 // A fractal filling this item. Hold the left button to dive in where you point,
-// the right one to come back up; the wheel does both, a middle click goes back
-// to the start.
+// the right one to come back up; a middle click goes back to the start.
 //
 // orbit.py does the exact numbers, fractal.frag the drawing, Shot.qml holds one
 // drawn picture. While you move, the last picture is stretched every frame. The
@@ -27,7 +26,7 @@ Item {
     readonly property var fractal: kinds[kind] ?? kinds.mandelbrot
 
     readonly property bool drifting: drift && !paused
-    readonly property bool moving: held !== 0 || drifting || Math.abs(velocity) > 0.004 || Math.abs(wheel) > 0.01 || Math.hypot(ux, uy) > 0.002 || lost
+    readonly property bool moving: held !== 0 || drifting || Math.abs(velocity) > 0.004 || Math.hypot(ux, uy) > 0.002 || lost
     readonly property bool idle: !moving && !working
 
     // Back to the whole thing
@@ -49,7 +48,6 @@ Item {
     property real velocity: 0 // doublings per second
     property real ux: 0 // sideways, view heights per second
     property real uy: 0
-    property real wheel: 0 // doublings the wheel still has to give
     property real px: 0 // pointer, from the centre of the view
     property real py: 0
     property bool lost: false // all the way up, but not back in the middle yet
@@ -142,7 +140,7 @@ Item {
         orbit = null;
         target = null;
         held = 0;
-        velocity = ux = uy = wheel = 0;
+        velocity = ux = uy = 0;
         lost = false;
         depth = to.z;
         cx = 0;
@@ -248,10 +246,9 @@ Item {
         }
     }
 
-    // How fast the view m should be going. The wheel leaves some way to go,
-    // which the view catches up with
+    // How fast the view m should be going
     function pace(m) {
-        const v = m.held !== 0 ? m.held * speed : Math.abs(m.wheel) > 0.01 ? m.wheel * 4 : drifting ? driftSpeed : 0;
+        const v = m.held !== 0 ? m.held * speed : drifting ? driftSpeed : 0;
         return Math.max(-fastest, Math.min(fastest, v));
     }
     // Move the view m by dt. Also used to see where it will be in a moment.
@@ -260,7 +257,6 @@ Item {
         const wanted = pace(m);
         m.velocity += (wanted - m.velocity) * soft(5);
         const step = m.velocity * dt;
-        m.wheel = m.wheel * step > 0 ? Math.sign(m.wheel) * Math.max(0, Math.abs(m.wheel) - Math.abs(step)) : m.wheel;
         const next = Math.max(0, Math.min(deepest, m.depth + step));
         const k = Math.pow(2, next - m.depth);
         m.depth = next;
@@ -272,7 +268,7 @@ Item {
         m.cx = (m.cx + at.x) * k - at.x;
         m.cy = (m.cy + at.y) * k - at.y;
 
-        if (m.target && wanted > 0 && m.wheel === 0) { // a spring slides it under the pointer
+        if (m.target && wanted > 0) { // a spring slides it under the pointer
             const w = m.held !== 0 ? 1.8 : 0.5;
             m.ux += ((m.px - at.x) * w * w - 2 * w * m.ux) * dt;
             m.uy += ((m.py - at.y) * w * w - 2 * w * m.uy) * dt;
@@ -296,12 +292,12 @@ Item {
         return m;
     }
     function here() {
-        return { depth: depth, cx: cx, cy: cy, target: target, held: held, velocity: velocity, ux: ux, uy: uy, wheel: wheel, px: px, py: py, lost: lost };
+        return { depth: depth, cx: cx, cy: cy, target: target, held: held, velocity: velocity, ux: ux, uy: uy, px: px, py: py, lost: lost };
     }
 
     function travel(dt) {
         if (!moving) {
-            velocity = ux = uy = wheel = 0;
+            velocity = ux = uy = 0;
             return;
         }
         if (drifting && held === 0)
@@ -310,7 +306,6 @@ Item {
         velocity = m.velocity;
         ux = m.ux;
         uy = m.uy;
-        wheel = m.wheel;
         lost = m.lost;
         target = m.target;
         cx = m.cx;
@@ -438,13 +433,6 @@ Item {
         onPositionChanged: event => root.point(event.x, event.y)
         onReleased: root.held = 0
         onCanceled: root.held = 0
-        onWheel: event => {
-            root.point(event.x, event.y);
-            root.loose();
-            const more = event.angleDelta.y / 120 * 0.3 * (event.inverted ? -1 : 1);
-            // turning the wheel wildly doesn't pile up
-            root.wheel = Math.max(-1.2, Math.min(1.2, (root.wheel * more < 0 ? 0 : root.wheel) + more));
-        }
     }
     // From now on it zooms around the pointer, without a jolt
     function loose() {
