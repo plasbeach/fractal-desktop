@@ -355,7 +355,9 @@ Item {
             return;
 
         const same = front.quality >= 0 && !front.parked && !stale && front.depth === depth && Math.abs(front.cx - cx) < 1e-9 && Math.abs(front.cy - cy) < 1e-9;
-        if (moving) {
+        // on a slow computer, a new place or new colours first show a rough picture
+        const rough = power < 2 && (front.parked || front.quality < 0 || stale);
+        if (moving || rough) {
             start(0);
         } else if (!same || front.quality < 1) {
             save();
@@ -372,7 +374,7 @@ Item {
         let density = 1, time = 0.5;
         if (quality === 0) {
             // as sharp as fits in the time it takes to zoom a little further
-            const fast = Math.max(Math.abs(velocity), Math.abs(pace(m)), 0.05);
+            const fast = moving ? Math.max(Math.abs(velocity), Math.abs(pace(m)), 0.05) : 1;
             time = Math.max(0.4, Math.min(3, 0.3 / fast));
             density = Math.max(0.5, Math.min(1, Math.sqrt(power * time)));
             time = Math.max(time, density * density / power);
