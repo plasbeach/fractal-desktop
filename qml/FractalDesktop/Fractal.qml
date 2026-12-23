@@ -16,9 +16,9 @@ Item {
     property string kind: "mandelbrot"
     // Dark background, three colours (the second one leads), highlights
     property list<color> colors: ["#0b0616", "#6a2bff", "#9d5cff", "#d936ff", "#ece8f4"]
-    property real speed: 1 // how many times per second the picture doubles
+    property real speed: 0.2 // how many times per second the picture doubles
     property bool drift: false // zoom in slowly on its own, forever
-    property real driftSpeed: 0.15
+    property real driftSpeed: 0.04
     property bool paused: false // hold the drift, to save power
     property bool interactive: true
     property string stateFile: "" // remembers the place, if set
@@ -90,6 +90,7 @@ Item {
     property Item back: c
     component Placed: Shot {
         shader: Qt.resolvedUrl("square.qsb")
+        property real cost: 1 // compared with a sharp picture
         property real zoom: Math.pow(2, root.depth - depth)
         property real spotX: root.width / 2 + (cx * zoom - root.cx) * root.height - width / 2
         property real spotY: root.height / 2 + (cy * zoom - root.cy) * root.height - height / 2
@@ -115,7 +116,7 @@ Item {
             running: false
             from: 0
             to: 1
-            duration: quality > 0 ? 450 : 200
+            duration: quality > 0 ? 600 : 300
         }
         function appear() { fade.restart(); }
         function solid() { fade.stop(); opacity = 1; }
@@ -188,6 +189,9 @@ Item {
             // the spring in advance() then brings it round
             ux += (target.x - before.x) * velocity * Math.LN2;
             uy += (target.y - before.y) * velocity * Math.LN2;
+            // the picture being drawn would be for the wrong place
+            if (back.busy && back.shown < back.count * 0.6 && Math.hypot(target.x - before.x, target.y - before.y) > 0.15)
+                back.busy = false;
         } else {
             target = null;
         }
@@ -226,13 +230,15 @@ Item {
     // ── Every frame while something happens ─────────────────────────────
     property real tick: 1 / 60 // time between two frames when all goes well
     property real power: 2.5 // sharp pictures this computer can draw per second
-    property bool tried: false // more than it can, once: go up carefully now
+    // Only use this much of it for zooming: the rest of the desktop needs some too
+    readonly property real share: 0.5
     // A picture drawn 1.3 times as dense as the screen can be stretched 2^0.53
-    // times before it looks soft. Never zoom faster than the next one comes.
+    // times before it looks soft. Never zoom faster than the next one comes, nor
+    // than 0.4: slow is what makes it smooth.
     readonly property real dense: 1.3
     readonly property real stretch: 0.53
-    readonly property real fastest: Math.max(0.2, Math.min(1.5, power * stretch / (dense * dense)))
-    property int late: 0 // frames missed during this picture
+    readonly property real fastest: Math.max(0.1, Math.min(0.4, power * share * stretch / (dense * dense)))
+    property real late: 0 // frames missed lately
     property real time: 1 // that this picture takes
 
     FrameAnimation {
@@ -253,9 +259,10 @@ Item {
                 const short = [...recent].sort((a, b) => a - b)[Math.floor(recent.length / 4)];
                 root.tick = Math.max(0.004, Math.min(root.tick * 1.002, recent.length < 12 ? 1 : short));
                 // one now and then is something else on this computer
-                if (frameTime > root.tick * 1.7 + 0.002 && root.back.busy && ++root.late === 3) {
+                if (frameTime <= root.tick * 1.7 + 0.002) {
+                    root.late = Math.max(0, root.late - 0.015);
+                } else if (root.back.busy && ++root.late > 2.5) {
                     root.late = 0;
-                    root.tried = true;
                     root.power = Math.max(0.05, root.power * 0.7);
                     root.time = Math.min(30, root.time / 0.7);
                 }
@@ -290,7 +297,7 @@ Item {
         m.cy = (m.cy + at.y) * k - at.y;
 
         if (m.target && wanted > 0) { // a spring slides it under the pointer
-            const w = m.held !== 0 ? 1.8 : 0.5;
+            const w = m.held !== 0 ? 0.9 : 0.3;
             m.ux += ((m.px - at.x) * w * w - 2 * w * m.ux) * dt;
             m.uy += ((m.py - at.y) * w * w - 2 * w * m.uy) * dt;
             m.cx -= m.ux * dt;
@@ -306,8 +313,9 @@ Item {
         if ((k < 1 || m.lost) && m.depth < 3) {
             const h = viewHeight * Math.pow(2, -m.depth);
             const hx = (fractal.view[0] - orbit.x) / h, hy = (fractal.view[1] - orbit.y) / h;
-            m.cx += (hx - m.cx) * soft(2);
-            m.cy += (hy - m.cy) * soft(2);
+            const back = soft(m.depth === 0 ? 1 : 2 * Math.abs(m.velocity));
+            m.cx += (hx - m.cx) * back;
+            m.cy += (hy - m.cy) * back;
             m.lost = m.depth === 0 && Math.hypot(hx - m.cx, hy - m.cy) > 0.0005;
         } else {
             m.lost = false;
@@ -369,8 +377,9 @@ Item {
                 return; // doesn't fill the screen yet
             } else { // the last tiles are on screen
                 shot.busy = false;
-                if (late < 2)
-                    power = Math.min(20, power * (tried ? 1.08 : 1.3));
+                // it went well: maybe it can do a bit more than this
+                if (late < 1)
+                    power = Math.max(power, Math.min(12, power * 1.15, 1.6 * shot.cost / time));
                 back = last;
                 last = front;
                 front = shot;
@@ -383,7 +392,7 @@ Item {
 
         // Straight to the final picture if that is a matter of a second. On a slow
         // computer a sharp one goes first, and before it a rough one of a new place
-        const quick = 3 / power < 1.2;
+        const quick = power > 1.6;
         const fresh = front.quality < 0 || front.parked || stale;
         const m = moving ? landing() : here();
         const same = !fresh && Math.abs(front.depth - m.depth) < 0.003 && Math.hypot(front.cx - m.cx, front.cy - m.cy) < 0.003;
@@ -410,16 +419,18 @@ Item {
 
     function start(quality) {
         let m = here();
-        let density = 1, time = (quality === 2 ? 3 : 1) / power, samples = quality === 2 ? 2 : 1;
+        let density = 1, samples = quality === 2 ? 2 : 1, cost = quality === 2 ? 3 : 1;
+        // no hurry when the picture on screen is good already
+        let time = front.parked || front.quality < 0 || stale ? cost / power : Math.max(1, 1.3 * cost / power);
         if (quality === 0) {
             const fast = moving ? Math.max(Math.abs(velocity), Math.abs(pace(m))) : 2;
-            time = Math.max(0.35, Math.min(1.2, stretch / Math.max(fast, 0.01)));
-            density = Math.max(0.5, Math.min(dense, Math.sqrt(power * time)));
-            time = Math.max(time, density * density / power);
-            if (power * time > 3.5 * density * density) // power to spare
-                samples = 2;
+            time = moving ? Math.max(0.5, Math.min(4, stretch / Math.max(fast, 0.01))) : 0.35;
+            const spare = power * (moving ? share : 1);
+            density = Math.max(0.5, Math.min(dense, Math.sqrt(spare * time)));
+            cost = density * density;
+            time = Math.max(time, cost / spare);
             // going up, it has to cover the view until the next one is there
-            const ahead = Math.min(3, pace(m) < 0 ? time * 2 : time);
+            const ahead = Math.min(8, pace(m) < 0 ? time * 2 : time);
             for (let t = 0; t < ahead; t += 1 / 30)
                 advance(m, 1 / 30);
         } else {
@@ -434,6 +445,7 @@ Item {
         working = true;
         root.time = time;
         late = 0;
+        back.cost = cost;
         back.solid();
         back.follow();
         back.draw({

@@ -21,9 +21,9 @@ ShellRoot {
             id: config
             property list<string> colors: ["#0b0616", "#6a2bff", "#9d5cff", "#d936ff", "#ece8f4"]
             property string kind: "mandelbrot"
-            property real speed: 1
+            property real speed: 0.2
             property bool drift: false
-            property real driftSpeed: 0.15
+            property real driftSpeed: 0.04
             property bool remember: true
         }
     }

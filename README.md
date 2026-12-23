@@ -63,17 +63,17 @@ QML2_IMPORT_PATH=$PWD/qml qs -p shell.qml
 {
   "colors": ["#0b0616", "#6a2bff", "#9d5cff", "#d936ff", "#ece8f4"],
   "kind": "mandelbrot",
-  "speed": 1,
+  "speed": 0.2,
   "drift": false,
-  "driftSpeed": 0.15,
+  "driftSpeed": 0.04,
   "remember": true
 }
 ```
 
 - `colors`: background, three colours of which the second one leads, highlights.
 - `kind`: which fractal, see the list above.
-- `speed`: how many times per second the picture doubles while you hold. A slow
-  computer stays below that, so that the picture never turns into a blur.
+- `speed`: how many times per second the picture doubles while you hold, 0.4 at most.
+  A slow computer stays below that, so that the picture never turns into a blur.
 - `drift`: zoom in slowly on its own. This keeps the graphics chip a bit busy.
 - `driftSpeed`: the same as `speed`, for the drift.
 - `remember`: go back to the same place next time, one place per fractal.
@@ -119,5 +119,5 @@ While you zoom, the last picture is stretched on every frame. The next one is dr
 out of sight, a few small tiles per frame, for the place where you will be by then,
 and fades in ([Shot.qml](qml/FractalDesktop/Shot.qml)). It has more pixels than the
 screen, so that it stays sharp when stretched, and the final picture is ready by the
-time you stop. So the motion stays smooth
-and the desktop never waits for a slow picture.
+time you stop. Zooming takes at most half of what the computer can draw. So the motion
+stays smooth and the desktop never waits for a slow picture.
