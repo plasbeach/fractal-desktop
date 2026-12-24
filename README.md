@@ -121,3 +121,6 @@ and fades in ([Shot.qml](qml/FractalDesktop/Shot.qml)). It has more pixels than 
 screen, so that it stays sharp when stretched, and the final picture is ready by the
 time you stop. Zooming takes at most half of what the computer can draw. So the motion
 stays smooth and the desktop never waits for a slow picture.
+
+What lies around the screen is kept in memory too: the pictures you dived through, or
+a wider one drawn once you stop. When you zoom back out, the edges are already there.
