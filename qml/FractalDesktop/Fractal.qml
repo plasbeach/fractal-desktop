@@ -6,6 +6,8 @@
 // next one is drawn out of sight a few tiles per frame, for the place where the
 // view will be by then, and fades in. It has more pixels than the screen, so that
 // stretching it doesn't show, and the one for where you stop is the final one.
+// What lies around the screen is kept as well, for when you come back up: the
+// pictures you dived through, or one drawn for that once you stop.
 // Nothing at all runs once that is finished.
 import QtQuick
 import Quickshell.Io
@@ -70,6 +72,9 @@ Item {
         interval: 150
         onTriggered: {
             root.stale = true;
+            root.widened = false;
+            for (const shot of root.shots)
+                shot.outdated = true;
             root.working = root.orbit !== null;
         }
     }
@@ -84,32 +89,39 @@ Item {
     }
 
     // front: the picture on screen, last: the one it replaces while it fades in,
-    // back: the one being drawn, out of sight below the background
+    // back: the one being drawn, out of sight. The others are for coming back up.
+    readonly property list<Item> shots: [a, b, c, d, e]
     property Item front: a
     property Item last: b
     property Item back: c
     component Placed: Shot {
         shader: Qt.resolvedUrl("square.qsb")
         property real cost: 1 // compared with a sharp picture
+        property real density: 1
+        property bool wide: false // goes around the one on screen
+        property bool upward: false // drawn for coming up
+        property bool outdated: false // other colours or another size
+        // Moved off the screen rather than hidden: that would lose the picture
+        readonly property bool away: root.back === this || quality < 0 || !(zoom < 1e4) || (root.filled && root.front !== this)
         property real zoom: Math.pow(2, root.depth - depth)
         property real spotX: root.width / 2 + (cx * zoom - root.cx) * root.height - width / 2
         property real spotY: root.height / 2 + (cy * zoom - root.cy) * root.height - height / 2
-        visible: quality >= 0 && zoom < 1e4
         width: u.width ?? 1
         height: u.height ?? 1
-        z: root.front === this ? 2 : root.last === this ? 1 : -1
-        scale: zoom
-        x: spotX
-        y: spotY
+        // the deeper, the sharper
+        z: root.front === this ? 1001 : root.last === this ? 1000 : 10 + depth
+        scale: away ? 1 : zoom
+        x: away ? -3 * width : spotX
+        y: away ? 0 : spotY
         function park() {
             const at = [x, y, scale];
             parked = true;
             [x, y, scale] = at;
         }
         function follow() {
-            scale = Qt.binding(() => zoom);
-            x = Qt.binding(() => spotX);
-            y = Qt.binding(() => spotY);
+            scale = Qt.binding(() => away ? 1 : zoom);
+            x = Qt.binding(() => away ? -3 * width : spotX);
+            y = Qt.binding(() => away ? 0 : spotY);
         }
         NumberAnimation on opacity {
             id: fade
@@ -117,6 +129,7 @@ Item {
             from: 0
             to: 1
             duration: quality > 0 ? 600 : 300
+            onFinished: root.tidy()
         }
         function appear() { fade.restart(); }
         function solid() { fade.stop(); opacity = 1; }
@@ -124,6 +137,107 @@ Item {
     Placed { id: a }
     Placed { id: b }
     Placed { id: c }
+    Placed { id: d }
+    Placed { id: e }
+
+    // The front picture alone fills the screen: nothing below it to show
+    property bool filled: false
+
+    // Whether this picture fills the view m
+    function covers(shot, m) {
+        if (shot === back || shot.quality < 0 || shot.parked || shot.outdated)
+            return false;
+        return contains(shot, m);
+    }
+    function contains(big, m) {
+        const k = Math.pow(2, m.depth - big.depth);
+        const w = width / height / 2;
+        return Math.abs(big.cx * k - m.cx) <= w * k - w + 0.001 && Math.abs(big.cy * k - m.cy) <= k / 2 - 0.5 + 0.001;
+    }
+    // The same view with more around it
+    function widen(m, much) {
+        const k = Math.pow(2, -much);
+        m.depth -= much;
+        m.cx *= k;
+        m.cy *= k;
+    }
+    // How far it can come up from here before an edge shows, in doublings
+    function room() {
+        const m = here();
+        if (depth > 0) {
+            const most = Math.max(0, ...shots.filter(shot => covers(shot, m)).map(shot => depth - shot.depth));
+            return most < depth ? most : 1;
+        }
+        for (let i = 0; i < 8; i++) { // only sideways, to the middle
+            advance(m, 0.25);
+            if (!shots.some(shot => covers(shot, m)))
+                return 0;
+        }
+        return 1;
+    }
+    // Slide the view m back into the picture that it has left the least, if any
+    // is large enough: better than waiting when the pointer went far
+    function keep(m) {
+        let best = null, least = Infinity;
+        for (const shot of shots) {
+            if (!covers(shot, here()))
+                continue;
+            const k = Math.pow(2, m.depth - shot.depth);
+            if (k < 1)
+                continue;
+            const x = (k - 1) * width / height / 2, y = (k - 1) / 2;
+            const cx = Math.max(shot.cx * k - x, Math.min(shot.cx * k + x, m.cx));
+            const cy = Math.max(shot.cy * k - y, Math.min(shot.cy * k + y, m.cy));
+            const off = Math.hypot(cx - m.cx, cy - m.cy);
+            if (off < least) {
+                least = off;
+                best = [cx, cy];
+            }
+        }
+        if (best)
+            [m.cx, m.cy] = best;
+    }
+    // The view after coming up from m by this much
+    function above(m, much) {
+        const up = Object.assign({}, m, { target: null, held: -1, velocity: 0, ux: 0, uy: 0, px: 0, py: 0, lost: false });
+        for (let i = 0; i < 600 && up.depth > m.depth - much && (up.depth > 0 || up.lost); i++)
+            advance(up, 0.1);
+        return up;
+    }
+    // Is there something around the view for when it comes up?
+    function surrounded(m) {
+        const up = above(m, 0.7);
+        return shots.some(shot => covers(shot, up) && shot.density * Math.pow(2, shot.depth - m.depth) > 0.35);
+    }
+    // The picture that is missed least, to draw the next one in
+    function spare() {
+        const now = here();
+        const rest = shots.filter(shot => shot !== front && shot !== last);
+        const useless = rest.find(shot => shot.quality < 0 || shot.parked || shot.outdated)
+            ?? rest.find(shot => !covers(shot, now) || shot.depth > front.depth - 0.05);
+        if (useless)
+            return useless;
+        // they should reach far out, but without large steps in between
+        rest.sort((p, q) => q.depth - p.depth);
+        let best = rest[rest.length - 1], least = 0.8;
+        for (let i = 0; i < rest.length - 1; i++) {
+            const gap = (i ? rest[i - 1] : front).depth - rest[i + 1].depth;
+            if (gap < least) {
+                least = gap;
+                best = rest[i];
+            }
+        }
+        return best;
+    }
+    // What is left of another place or other colours must not show at the edges
+    function tidy() {
+        for (const shot of shots) {
+            if (shot !== front && shot !== back && (shot.parked || shot.outdated)) {
+                shot.quality = -1;
+                shot.follow();
+            }
+        }
+    }
 
     // ── The exact numbers ───────────────────────────────────────────────
     property var asked: null
@@ -134,7 +248,8 @@ Item {
         send({ re: orbit.re, im: orbit.im, bits: orbit.bits, dx: dx, dy: dy, z: depth, find: find, px: px, py: py });
     }
     function jump(to) {
-        for (const shot of [a, b, c]) { // keep showing the old place meanwhile
+        widened = false;
+        for (const shot of shots) { // keep showing the old place meanwhile
             if (shot === back) {
                 shot.quality = -1;
                 shot.shown = 0;
@@ -174,7 +289,7 @@ Item {
         reply.z = q.z;
         const k = Math.pow(2, depth - q.z);
         if (!q.jump) { // everything on screen is now measured from the new point
-            for (const shot of [a, b, c]) {
+            for (const shot of shots) {
                 const s = Math.pow(2, shot.depth - q.z);
                 shot.cx -= q.dx * s;
                 shot.cy -= q.dy * s;
@@ -270,6 +385,7 @@ Item {
             if (root.orbit)
                 root.travel(Math.min(smoothFrameTime, 0.05));
             root.draw();
+            root.filled = root.front.opacity === 1 && root.covers(root.front, root.here());
         }
     }
 
@@ -281,7 +397,7 @@ Item {
     // Move the view m by dt. Also used to see where it will be in a moment.
     function advance(m, dt) {
         const soft = rate => 1 - Math.exp(-dt * rate);
-        const wanted = pace(m);
+        const wanted = Math.max(pace(m), -(m.limit ?? 1));
         // exact, so that it stops at the same place whatever the frame rate
         const step = wanted * dt + (m.velocity - wanted) * soft(5) / 5;
         m.velocity += (wanted - m.velocity) * soft(5);
@@ -340,7 +456,21 @@ Item {
         }
         if (drifting && held === 0)
             px = py = 0;
-        const m = advance(here(), dt);
+        const from = here();
+        // never come up faster than there are pictures for
+        if (held < 0)
+            from.limit = room() * 4;
+        widened = false;
+        const m = advance(from, dt);
+        if ((held < 0 || lost) && back.busy && back.quality === 0) {
+            const full = view => shots.some(shot => covers(shot, view));
+            if (!full(m))
+                keep(m);
+            if (full(here()) && !full(m)) { // wait for the next one
+                velocity = ux = uy = 0;
+                return;
+            }
+        }
         velocity = m.velocity;
         ux = m.ux;
         uy = m.uy;
@@ -363,13 +493,26 @@ Item {
             ask(cx, cy, false);
     }
 
+    property bool widened: false // the picture around this place was drawn
+    property bool wideLast: false // the last picture drawn was one of those
+
     function draw() {
         const shot = back;
+        const upward = pace(here()) < 0;
         if (shot.busy) {
             // you started to move or let go: this one is for the wrong place
-            const useful = shot.quality === 0 ? !coasting : !moving || coasting;
+            const useful = shot.wide ? !moving || upward || lost || (drifting && held === 0)
+                : shot.quality === 0 ? !coasting && (!moving || shot.upward === upward) : !moving || coasting;
+            if (shot.wide && upward && !shot.upward) { // needed sooner than expected
+                time = Math.min(time, shot.cost / (power * 0.75));
+                shot.upward = true;
+                if ((1 - shot.shown / shot.count) * time > 1.1 / power)
+                    shot.busy = false;
+            }
             if (!useful) {
                 shot.busy = false;
+            } else if (!shot.busy) {
+                wideLast = false;
             } else if (shot.shown < shot.count) {
                 shot.shown = Math.min(shot.count, shot.shown + shot.count * tick / time);
                 return;
@@ -380,11 +523,13 @@ Item {
                 // it went well: maybe it can do a bit more than this
                 if (late < 1)
                     power = Math.max(power, Math.min(12, power * 1.15, 1.6 * shot.cost / time));
-                back = last;
-                last = front;
-                front = shot;
-                last.solid();
-                shot.appear();
+                if (!shot.wide) {
+                    last = front;
+                    front = shot;
+                    last.solid();
+                    shot.appear();
+                }
+                back = spare();
             }
         }
         if (!orbit || asked?.jump)
@@ -397,13 +542,23 @@ Item {
         const m = moving ? landing() : here();
         const same = !fresh && Math.abs(front.depth - m.depth) < 0.003 && Math.hypot(front.cx - m.cx, front.cy - m.cy) < 0.003;
         // The first use of each Shot takes a moment: get that over with at the start
-        const unused = [a, b, c].filter(shot => !shot.u.file).length;
-        if ((moving && !coasting) || (fresh && power < 0.6) || unused > 1) {
+        const unused = shots.filter(shot => !shot.u.file).length;
+        // On the way up something has to be there right now. Drifting is slow
+        // enough to draw one in between.
+        const around = !fresh && !wideLast && (upward || lost ? (depth > 0 || lost) && room() < 0.35
+            : drifting && held === 0 && depth - front.depth < 0.25 && !surrounded(m));
+        if (around) {
+            start(0, true);
+        } else if ((moving && !coasting) || (fresh && power < 0.6) || unused > 3) {
             start(0);
         } else if (!same || front.quality < 1) {
             start(quick ? 2 : 1);
         } else if (front.quality < 2) {
             start(2);
+        } else if (!moving && !widened && depth > 0 && !surrounded(m)) {
+            save();
+            widened = true;
+            start(0, true);
         } else if (!moving) {
             save();
             working = false;
@@ -417,22 +572,37 @@ Item {
         return m;
     }
 
-    function start(quality) {
+    function start(quality, wide = false) {
         let m = here();
         let density = 1, samples = quality === 2 ? 2 : 1, cost = quality === 2 ? 3 : 1;
         // no hurry when the picture on screen is good already
         let time = front.parked || front.quality < 0 || stale ? cost / power : Math.max(1, 1.3 * cost / power);
-        if (quality === 0) {
+        const upward = pace(m) < 0;
+        if (wide) { // reaches further than the screen on all sides
+            const deep = m.depth;
+            m = above(m, 0.7);
+            widen(m, 0.55);
+            for (let i = 0; i < 10 && !contains(m, here()); i++)
+                widen(m, 0.1);
+            density = upward || lost ? 0.9 : Math.min(1.7, Math.pow(2, deep - m.depth), Math.max(0.8, 2 * Math.sqrt(power * share)));
+            cost = density * density;
+            time = upward || lost ? Math.max(0.3, cost / (power * 0.75)) : Math.max(1, 1.5 * cost / (power * share));
+        } else if (quality === 0) {
             const fast = moving ? Math.max(Math.abs(velocity), Math.abs(pace(m))) : 2;
             time = moving ? Math.max(0.5, Math.min(4, stretch / Math.max(fast, 0.01))) : 0.35;
             const spare = power * (moving ? share : 1);
-            density = Math.max(0.5, Math.min(dense, Math.sqrt(spare * time)));
+            density = Math.max(0.5, Math.min(upward ? 1.1 * dense : dense, Math.sqrt(spare * time)));
             cost = density * density;
             time = Math.max(time, cost / spare);
             // going up, it has to cover the view until the next one is there
-            const ahead = Math.min(8, pace(m) < 0 ? time * 2 : time);
+            const ahead = Math.min(8, upward ? time * 2.3 : time);
             for (let t = 0; t < ahead; t += 1 / 30)
                 advance(m, 1 / 30);
+            if (upward) { // and a bit more, the pointer may move meanwhile
+                widen(m, 0.2);
+                for (let i = 0; i < 10 && !contains(m, here()); i++)
+                    widen(m, 0.1);
+            }
         } else {
             m = landing();
         }
@@ -445,7 +615,12 @@ Item {
         working = true;
         root.time = time;
         late = 0;
+        wideLast = wide;
         back.cost = cost;
+        back.density = density;
+        back.wide = wide;
+        back.upward = upward || (wide && lost);
+        back.outdated = false;
         back.solid();
         back.follow();
         back.draw({
